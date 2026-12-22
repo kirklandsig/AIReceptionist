@@ -880,6 +880,25 @@ email:
 
 ---
 
+### model_check
+
+Optional. Settings for the daily `python -m receptionist.model_check` run. The
+check needs a timer; see [Daily model check](deployment-guide.md#daily-model-check).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `alert_to` | list of strings | `[]` | Who gets the alerts. Use whoever maintains the system. Requires the top-level `email` block. Empty means results are only logged. |
+| `warn_days` | int | `90` | Start warning this many days before OpenAI's published shutdown date. |
+| `auto_replace` | bool | `true` | When a configured model is gone, or shuts down within a day, use the newest model in the same family that passes a live test. `false` only alerts. |
+
+```yaml
+model_check:
+  alert_to:
+    - "it@example.com"
+```
+
+---
+
 ### recording
 
 Optional. When enabled, calls are recorded via LiveKit Egress and the URL

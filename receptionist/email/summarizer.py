@@ -11,6 +11,7 @@ import httpx
 from receptionist.config import EmailSummaryConfig
 from receptionist.intakes.models import IntakeSubmission
 from receptionist.messaging.models import Message
+from receptionist.model_check import active_model
 from receptionist.transcript.capture import SpeakerRole, TranscriptSegment
 from receptionist.transcript.metadata import CallMetadata
 
@@ -107,8 +108,9 @@ async def generate_call_summary(
         "FACTS:\n" + _facts_text(metadata, submission, captured_messages)
         + "\n\nTRANSCRIPT:\n" + (transcript or "(no transcript captured)")
     )
+    model = await asyncio.to_thread(active_model, config.model)
     body: dict = {
-        "model": config.model,
+        "model": model,
         "messages": [
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
@@ -140,7 +142,7 @@ async def generate_call_summary(
         # Do not log the response body: error payloads are low-value and the
         # status code is the actionable signal (401 key, 404 model slug).
         logger.warning(
-            "call summary rejected: HTTP %s (model=%s)", resp.status_code, config.model,
+            "call summary rejected: HTTP %s (model=%s)", resp.status_code, model,
             extra={"call_id": metadata.call_id, "component": "email.summary"},
         )
         return None

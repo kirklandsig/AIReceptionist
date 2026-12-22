@@ -913,6 +913,15 @@ class InfoPacketsConfig(BaseModel):
 # Top-level
 # ---------------------------------------------------------------------------
 
+class ModelCheckConfig(BaseModel):
+    """Settings for the daily `python -m receptionist.model_check` run."""
+    model_config = ConfigDict(extra="forbid")
+
+    alert_to: list[str] = Field(default_factory=list)
+    warn_days: int = Field(default=90, ge=1)
+    auto_replace: bool = True
+
+
 class BusinessConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -936,6 +945,13 @@ class BusinessConfig(BaseModel):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     info_packets: InfoPacketsConfig | None = None
     dtmf: DtmfConfig | None = None
+    model_check: ModelCheckConfig = Field(default_factory=ModelCheckConfig)
+
+    @model_validator(mode="after")
+    def _model_check_alerts_need_email(self) -> BusinessConfig:
+        if self.model_check.alert_to and self.email is None:
+            raise ValueError("model_check.alert_to requires top-level email config")
+        return self
 
     @model_validator(mode="after")
     def _dtmf_transfer_routing_must_exist(self) -> BusinessConfig:

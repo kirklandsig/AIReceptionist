@@ -34,6 +34,7 @@ from receptionist.intakes.dtmf_capture import CaptureStatus, DigitCaptureBuffer
 from receptionist.lifecycle import CallLifecycle
 from receptionist.messaging.dispatcher import Dispatcher
 from receptionist.messaging.models import DispatchContext, Message
+from receptionist.model_check import active_model
 from receptionist.prompts import build_system_prompt
 from receptionist.voice_auth import resolve_voice_bearer_async
 
@@ -2586,8 +2587,11 @@ async def handle_call(ctx: agents.JobContext):
         )
 
     idle_cfg = config.voice.idle
+    voice_cfg = config.voice.model_copy(update={
+        "model": await asyncio.to_thread(active_model, config.voice.model),
+    })
     realtime_kwargs = _build_realtime_model_kwargs(
-        config.voice, api_key=await resolve_voice_bearer_async(config.voice.auth),
+        voice_cfg, api_key=await resolve_voice_bearer_async(config.voice.auth),
     )
     realtime_model = openai.realtime.RealtimeModel(**realtime_kwargs)
     _apply_realtime_options(realtime_model, config.voice)

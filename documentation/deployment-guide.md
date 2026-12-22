@@ -525,6 +525,64 @@ Then either path works in the unit file. Pick one in the unit and stick
 with it — both is what causes the `ModuleNotFoundError` / "agent never
 picks up calls" symptom reported in issue #14.
 
+### Daily model check
+
+OpenAI retires models on published dates, and a retired voice model means calls
+connect to silence. Run the check once a day so that never comes as a surprise:
+
+```bash
+python -m receptionist.model_check
+```
+
+Set [`model_check.alert_to`](configuration-reference.md#model_check) to receive
+alerts. It emails when:
+
+- a configured model has a shutdown date within `warn_days` (weekly, then daily
+  for the last 14 days);
+- a live test of a model fails (daily until fixed);
+- a model was gone and the check switched to a tested replacement;
+- a newer model in the same family appears (once; it is never applied
+  automatically while the current model works);
+- nothing is wrong, every 30 days, so silence tells you the check has stopped.
+
+Exit codes: `0` healthy, `1` problem found, `2` the check itself failed.
+
+`/etc/systemd/system/receptionist-model-check.service`:
+
+```ini
+[Unit]
+Description=AIReceptionist daily OpenAI model check
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=receptionist
+WorkingDirectory=/home/receptionist/AIReceptionist
+ExecStart=/home/receptionist/AIReceptionist/venv/bin/python -m receptionist.model_check
+TimeoutStartSec=5min
+```
+
+`/etc/systemd/system/receptionist-model-check.timer`:
+
+```ini
+[Unit]
+Description=Run the AIReceptionist model check every day
+
+[Timer]
+OnCalendar=*-*-* 11:00:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now receptionist-model-check.timer
+```
+
 ### Docker
 
 Create a `Dockerfile`:

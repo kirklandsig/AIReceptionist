@@ -29,3 +29,6 @@ secrets/*
 
 # Local-only VM provisioning scripts (reference the tenant slug; not for the public repo)
 deploy/
+
+# Written by receptionist.model_check
+runtime/

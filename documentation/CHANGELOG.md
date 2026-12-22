@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Daily OpenAI model check (`python -m receptionist.model_check`, run from a
+  timer). It tests the voice and email-summary models live, emails
+  `model_check.alert_to` ahead of a published shutdown date or when a test fails,
+  and switches to a tested newer model in the same family if the configured one
+  is gone. See the deployment guide.
 - The worker parses the `RECEPTIONIST_CONFIG` business YAML while idle, so a
   call no longer spends that time (about 0.4 s on a 1 vCPU host with a large
   config) before the agent speaks. Edited files are still picked up on the next

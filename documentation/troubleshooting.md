@@ -797,7 +797,8 @@ sends without it. The summary is also only generated in consolidated mode
 2. Check `journalctl -u receptionist` (or `agent.log`) for lines with
    `component=email.summary`. The warning includes the HTTP status: `401`
    means a bad API key, `404` means `email.summary.model` is misspelled or has
-   been retired by OpenAI (see their deprecations page).
+   been retired by OpenAI. `python -m receptionist.model_check` tests it and
+   names a replacement.
 3. Confirm `email.summary.enabled` is not set to `false` in the business YAML.
 4. If the warning says the request failed or timed out, the default timeout is
    20 seconds — increase `email.summary.timeout_seconds`.

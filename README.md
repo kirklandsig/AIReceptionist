@@ -65,7 +65,15 @@ This project solves all of it:
 - Inbound phone call handling via SIP/Twilio/Telnyx
 - FAQ answering from configurable knowledge base
 - Call transfers to departments and specific people
-- Message taking with file-based or webhook delivery
+- Message taking with file, email, and webhook delivery
+- One call-end email per call with an AI summary and the transcript attached
+- Structured phone intakes: your questions, answered by voice or keypad, with required questions enforced before submission
+- Appointment booking through Google Calendar
+- Keypad (DTMF) menu for transfers, messages, and hanging up
+- Emailed information packets, sent only with the caller's consent
+- Call recording (local or S3) and transcripts, with retention limits
+- Multi-language calls with a per-business list of allowed languages
+- Daily check that your OpenAI models still work, with email alerts and automatic replacement of retired models
 - Multi-business support from a single running agent
 - Built-in noise cancellation optimized for phone audio (LiveKit BVC Telephony)
 - YAML-based configuration -- no code changes needed to customize
@@ -133,20 +141,25 @@ python -m receptionist.agent dev
 
 Call your phone number -- you should hear your AI receptionist answer with your custom greeting.
 
+For production, run `python -m receptionist.agent start` under a process manager and schedule the [daily model check](#daily-model-check). The [Deployment Guide](documentation/deployment-guide.md) has the systemd units.
+
 ## Configuration
 
-Each business is defined by a YAML file in `config/businesses/`. See `example-dental.yaml` for a complete example.
+Each business is defined by a YAML file in `config/businesses/`. See `example-dental.yaml` for a complete example, `example-workers-comp.yaml` for an intake-focused one, and the [Configuration Reference](documentation/configuration-reference.md) for every field.
 
 Key sections:
 - `business` -- name, type, timezone
-- `voice` -- OpenAI voice selection (coral, alloy, ash, ballad, echo, sage, shimmer, verse)
+- `voice` -- OpenAI voice selection (marin by default; also coral, alloy, ash, ballad, echo, sage, shimmer, verse)
 - `greeting` -- what the receptionist says when answering
 - `personality` -- system prompt personality instructions
 - `hours` -- business hours per day of week
 - `after_hours_message` -- what to say when the office is closed
 - `routing` -- departments/people the receptionist can transfer to
 - `faqs` -- question/answer pairs the receptionist draws from
-- `messages` -- how to store messages (file or webhook)
+- `messages` -- where messages go (file, email, webhook)
+- `intakes` -- optional question scripts for phone intakes ([setup guide](documentation/intakes-setup.md))
+- `dtmf` -- optional keypad menu ([reference](documentation/configuration-reference.md#dtmf))
+- `model_check` -- who gets alerts about retiring or failing OpenAI models
 
 ### OpenAI Realtime Auth
 
@@ -238,8 +251,13 @@ email:
       use_tls: true
   triggers:
     on_message: true    # email when take_message fires
-    on_call_end: false  # email a summary after every call
+    on_call_end: false  # true = one consolidated email after every call
+  summary:              # AI summary inside the call-end email
+    enabled: true
+    model: "gpt-6-luna"
 ```
+
+With `on_call_end: true`, each call produces one email with the AI summary, any message taken, booking and intake details, and the transcript attached when transcripts are enabled. If the summary fails, the email is still sent without it.
 
 ## Multi-language
 
@@ -269,6 +287,23 @@ python -m receptionist.retention sweep --dry-run
 ```
 
 The sweeper never touches `.failures/` directories.
+
+## Daily model check
+
+OpenAI retires models on published dates. A retired voice model means callers hear silence; a retired summary model means staff emails arrive without a summary. Add who should be alerted:
+
+```yaml
+model_check:
+  alert_to: ["it@example.com"]
+```
+
+Then run the check once a day from a scheduler:
+
+```bash
+python -m receptionist.model_check --business my-business
+```
+
+It tests both models with live requests, emails you ahead of a shutdown (90 days by default) or when a test fails, and switches to a tested newer model in the same family if the configured one is gone. Alerts use the top-level `email` section. Nothing is checked until you schedule it; see the [Deployment Guide](documentation/deployment-guide.md#daily-model-check) for a ready-made systemd timer.
 
 ## Multi-Business Setup
 
@@ -357,6 +392,13 @@ The default (`tel:{number}`) is preserved for everyone else; the field is
 only needed when your trunk doesn't accept tel-URIs.
 
 Credit to @trinicomcom (issue #6) for surfacing this.
+
+---
+
+## Documentation and releases
+
+- [Documentation index](documentation/index.md) -- architecture, deployment, configuration, telephony, troubleshooting
+- [Releases](https://github.com/kirklandsig/AIReceptionist/releases) and [Changelog](documentation/CHANGELOG.md) -- read the upgrade notes before updating
 
 ---
 

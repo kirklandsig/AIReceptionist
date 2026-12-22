@@ -38,6 +38,7 @@ AIReceptionist/
 │   ├── prompts.py               # System prompt builder from BusinessConfig
 │   ├── lifecycle.py             # CallLifecycle: transcript capture, outcomes, call-end fan-out
 │   ├── info_packets.py          # Emailed info packets (consent-gated, two-step destination confirm)
+│   ├── model_check.py           # Daily OpenAI model check (timer CLI) + active_model() replacement lookup
 │   ├── voice_auth.py            # Realtime bearer resolution (api_key / oauth_static; oauth_codex is dead-but-retained)
 │   ├── booking/                 # Google Calendar availability + booking
 │   ├── email/                   # Email senders (SMTP, Resend) + templates
@@ -52,7 +53,7 @@ AIReceptionist/
 │   ├── example-dental.yaml
 │   └── example-workers-comp.yaml
 │
-├── tests/                       # pytest suite (~670 tests; mirrors the package layout)
+├── tests/                       # pytest suite (~720 tests; mirrors the package layout)
 ├── documentation/               # Public-facing docs (architecture, config reference, troubleshooting, CHANGELOG, ...)
 ├── scripts/                     # Developer tooling (pre-commit hook, restart/status helpers)
 └── messages/, recordings/, transcripts/, secrets/   # Runtime artifacts (gitignored)
@@ -141,7 +142,7 @@ Whenever ANY file inside `receptionist/` is created, modified, or deleted, the f
 ## Testing
 
 - **Always run `pytest` before committing.** Commits with failing tests must not be created.
-- All tests must pass (~670 tests; 2 are skipped by design). Tests live under `tests/`, mirroring the package layout (`tests/test_<module>.py`, `tests/<subpackage>/`).
+- All tests must pass (~720 tests; 2 are skipped by design). Tests live under `tests/`, mirroring the package layout (`tests/test_<module>.py`, `tests/<subpackage>/`).
 - Any new module gets a corresponding test file. Warning/log paths are asserted with `caplog` on the `receptionist` logger.
 
 ```bash

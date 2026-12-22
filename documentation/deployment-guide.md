@@ -531,8 +531,13 @@ OpenAI retires models on published dates, and a retired voice model means calls
 connect to silence. Run the check once a day so that never comes as a surprise:
 
 ```bash
-python -m receptionist.model_check
+python -m receptionist.model_check --business my-business
 ```
+
+`my-business` is the YAML filename without `.yaml`. Without `--business` (or
+`RECEPTIONIST_CONFIG` in the environment) it checks every file in
+`config/businesses/`, including the bundled examples, which fail to load unless
+their environment variables are set.
 
 Set [`model_check.alert_to`](configuration-reference.md#model_check) to receive
 alerts. It emails when:
@@ -559,7 +564,7 @@ After=network-online.target
 Type=oneshot
 User=receptionist
 WorkingDirectory=/home/receptionist/AIReceptionist
-ExecStart=/home/receptionist/AIReceptionist/venv/bin/python -m receptionist.model_check
+ExecStart=/home/receptionist/AIReceptionist/venv/bin/python -m receptionist.model_check --business my-business
 TimeoutStartSec=5min
 ```
 

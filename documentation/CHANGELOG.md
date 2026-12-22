@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] - 2026-12-22
+
 ### Added
 - Daily OpenAI model check (`python -m receptionist.model_check`, run from a
   timer). It tests the voice and email-summary models live, emails

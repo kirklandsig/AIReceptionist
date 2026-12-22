@@ -796,11 +796,25 @@ sends without it. The summary is also only generated in consolidated mode
    set" warning means it isn't.
 2. Check `journalctl -u receptionist` (or `agent.log`) for lines with
    `component=email.summary`. The warning includes the HTTP status: `401`
-   means a bad API key, `404` means a bad `email.summary.model` slug.
+   means a bad API key, `404` means `email.summary.model` is misspelled or has
+   been retired by OpenAI (see their deprecations page).
 3. Confirm `email.summary.enabled` is not set to `false` in the business YAML.
 4. If the warning says the request failed or timed out, the default timeout is
    20 seconds — increase `email.summary.timeout_seconds`.
-5. If call-end emails are missing entirely after a caller-initiated mid-call hangup (not just the Summary section), check `journalctl -u receptionist` for `Executor shutdown has been called` with `component=email.summary` or `component=lifecycle` — the summary `await` (up to 20 s wall-clock) widens the historical teardown race on the natural-disconnect path. See HANDOFF addendum 2026-06-12 for the structural follow-up (`ctx.add_shutdown_callback`).
+
+### Call-end email never arrives after the caller hangs up
+
+**Symptom**: `on_call_ended entered` is logged for a call, but no
+`SMTPSender sent` line follows before `process exiting`.
+
+**Cause**: On 0.2.0 and earlier the job process could exit before the summary
+and email finished.
+
+**Solution**: Upgrade. Later versions hold job shutdown open until delivery
+completes. The message, intake, and transcript files are written to disk either
+way, so affected calls can be recovered from `messages/` and `transcripts/`. If
+you see `call-end processing did not complete before shutdown`, delivery took
+longer than 75 seconds; check the SMTP or Resend errors just before it.
 
 ### Message files have wrong timestamps
 

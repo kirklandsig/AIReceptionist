@@ -47,7 +47,7 @@ class SMTPSender:
             msg.add_attachment(att.content, **kwargs)
 
         try:
-            await aiosmtplib.send(
+            refused, _ = await aiosmtplib.send(
                 msg,
                 hostname=self.config.host,
                 port=self.config.port,
@@ -62,9 +62,18 @@ class SMTPSender:
         except aiosmtplib.SMTPResponseException as e:
             raise EmailSendError(
                 f"SMTP response {e.code}: {e.message}",
-                transient=500 <= e.code < 600,
+                transient=400 <= e.code < 500,
             ) from e
         except Exception as e:
             raise EmailSendError(f"SMTP send failed: {e}", transient=True) from e
 
-        logger.info("SMTPSender sent to=%s subject=%r", list(to), subject)
+        if refused:
+            logger.error(
+                "SMTPSender: %d of %d recipients refused: %s",
+                len(refused), len(to), sorted(refused),
+                extra={"component": "email.smtp"},
+            )
+        logger.info(
+            "SMTPSender sent to=%s subject=%r",
+            [addr for addr in to if addr not in refused], subject,
+        )

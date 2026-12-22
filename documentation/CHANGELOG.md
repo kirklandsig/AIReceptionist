@@ -9,7 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+### Added
+- The worker parses the `RECEPTIONIST_CONFIG` business YAML while idle, so a
+  call no longer spends that time (about 0.4 s on a 1 vCPU host with a large
+  config) before the agent speaks. Edited files are still picked up on the next
+  call.
+
+### Changed
+- `email.summary.model` now defaults to `gpt-6-luna`. OpenAI shut down the old
+  default, `gpt-5-mini`, on 2026-12-11; since then call-end emails relying on
+  the default have been sent without a Summary section.
+- Intakes record `declined`, `unknown`, or `not applicable` when a caller cannot
+  or will not answer a question, instead of leaving it out.
+- `livekit-agents` / `livekit-plugins-openai` are capped below 2.0. The suite
+  passes on 1.8.2 and 1.9.6. `tzdata` is now a declared dependency on Windows.
+
+### Fixed
+- **Staff emails lost at hangup.** The job process could exit while the call-end
+  summary and email were still in progress, dropping the email. Job shutdown now
+  waits for call-end delivery to finish (`shutdown_process_timeout` 90 s).
+- `finalize_intake` refuses to submit while required questions are unanswered and
+  names the missing ones. Previously a partly answered intake could be marked
+  final. Thanks @no-hup (#25).
+- Blank answers and incomplete keypad entries no longer count as answers.
+- Overlapping intake saves can no longer replace newer answers with older ones,
+  or a submitted intake with a partial one.
+- Keypad questions resolve within the active case type when several case types
+  use the same question key.
+- `voice.reasoning_effort` was ignored with `livekit-plugins-openai` 1.8.8 and
+  later. Thanks @maxim7578 (#24) and @tridoan (#26) for the reports.
+- SMTP retries were reversed: temporary 4xx failures are now retried and
+  permanent 5xx failures are not. Recipients refused by the server are logged.
+- Call transfers wait up to 30 s for an answer. The previous 10 s limit reported
+  failure while the destination was still ringing.
+- Google Calendar errors reported inside a successful response are treated as
+  "calendar unavailable" instead of "every slot is free".
+- Appointment requests such as "2pm" no longer inherit the current minute.
 
 ---
 

@@ -45,7 +45,15 @@ class GoogleCalendarClient:
             asyncio.to_thread(lambda: self._service.freebusy().query(body=body).execute()),
             timeout=_GOOGLE_API_TIMEOUT_SECONDS,
         )
-        busy_raw = response.get("calendars", {}).get(self.calendar_id, {}).get("busy", [])
+        calendar = response.get("calendars", {}).get(self.calendar_id)
+        if calendar is None or calendar.get("errors"):
+            # Google reports an unreadable calendar inside a 200 response.
+            # Treating that as "no busy times" would offer every slot as free.
+            raise RuntimeError(
+                f"free/busy unavailable for calendar: "
+                f"{(calendar or {}).get('errors') or 'calendar missing from response'}"
+            )
+        busy_raw = calendar.get("busy", [])
         return [
             (_parse_rfc3339(b["start"]), _parse_rfc3339(b["end"]))
             for b in busy_raw

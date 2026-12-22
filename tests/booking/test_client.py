@@ -187,3 +187,20 @@ async def test_create_event_no_attendee_email_suppresses_invite(mocker):
     assert call_kwargs["sendUpdates"] == "none"
     body = call_kwargs["body"]
     assert "attendees" not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("calendars", [
+    {},
+    {"primary": {"errors": [{"domain": "global", "reason": "notFound"}], "busy": []}},
+])
+async def test_free_busy_raises_when_calendar_is_unreadable(mocker, calendars):
+    """Google returns HTTP 200 with a per-calendar error; it must not read as free."""
+    service = _fake_service(freebusy_response={"calendars": calendars})
+    mocker.patch("receptionist.booking.client.build", return_value=service)
+    client = GoogleCalendarClient(MagicMock(), calendar_id="primary")
+    with pytest.raises(RuntimeError, match="free/busy unavailable"):
+        await client.free_busy(
+            datetime(2026, 4, 28, 9, 0, tzinfo=timezone.utc),
+            datetime(2026, 4, 28, 17, 0, tzinfo=timezone.utc),
+        )

@@ -554,8 +554,8 @@ build-backend = "hatchling.build"
 [project]
 # ...
 dependencies = [
-    "livekit-agents",
-    "livekit-plugins-openai",
+    "livekit-agents>=1.8.2,<2",
+    "livekit-plugins-openai>=1.8.2,<2",
     "livekit-plugins-noise-cancellation",
     "pydantic",
     "pyyaml",

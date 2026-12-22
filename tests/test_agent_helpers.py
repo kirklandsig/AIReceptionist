@@ -938,3 +938,107 @@ def test_recovery_never_raises_when_session_methods_fail():
         await rec.handle_error(_err_event())  # must not raise
 
     _asyncio.run(run())
+
+# ---------------------------------------------------------------------------
+# Config preload
+# ---------------------------------------------------------------------------
+
+
+def _write_config(directory, name, v2_yaml):
+    path = directory / f"{name}.yaml"
+    path.write_text(v2_yaml, encoding="utf-8")
+    return path
+
+
+def test_prewarm_preloads_config_so_the_call_does_not_parse_it(
+    tmp_path, monkeypatch, v2_yaml,
+):
+    _write_config(tmp_path, "tenant", v2_yaml)
+    monkeypatch.setattr(agent_module, "DEFAULT_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(agent_module, "_config_cache", {})
+    monkeypatch.setenv("RECEPTIONIST_CONFIG", "tenant")
+
+    async def no_warmup():
+        return None
+
+    monkeypatch.setattr(agent_module, "_warm_signaling", no_warmup)
+    agent_module._prewarm(SimpleNamespace(userdata={}))
+
+    def must_not_parse(path):
+        raise AssertionError("config was parsed again on the call path")
+
+    monkeypatch.setattr(agent_module, "load_config", must_not_parse)
+    ctx = SimpleNamespace(job=SimpleNamespace(metadata=""))
+    assert agent_module.load_business_config(ctx).business.name
+
+
+def test_edited_config_is_reloaded_after_preload(tmp_path, monkeypatch, v2_yaml):
+    path = _write_config(tmp_path, "tenant", v2_yaml)
+    monkeypatch.setattr(agent_module, "_config_cache", {})
+    first = agent_module._load_config_cached(path)
+    assert agent_module._load_config_cached(path) is first
+    path.write_text(v2_yaml + "\n# edited\n", encoding="utf-8")
+    assert agent_module._load_config_cached(path) is not first
+
+
+def test_prewarm_survives_broken_config_and_still_warms_signaling(
+    tmp_path, monkeypatch, caplog,
+):
+    (tmp_path / "tenant.yaml").write_text("business: [", encoding="utf-8")
+    monkeypatch.setattr(agent_module, "DEFAULT_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(agent_module, "_config_cache", {})
+    monkeypatch.setenv("RECEPTIONIST_CONFIG", "tenant")
+    warmed = []
+
+    async def record_warmup():
+        warmed.append(True)
+
+    monkeypatch.setattr(agent_module, "_warm_signaling", record_warmup)
+    with caplog.at_level(logging.WARNING, logger="receptionist"):
+        agent_module._prewarm(SimpleNamespace(userdata={}))
+    assert warmed == [True]
+    assert "Config preload failed" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Call-end delivery vs. job shutdown
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_job_shutdown_waits_for_call_end_delivery(v2_yaml):
+    from receptionist.config import BusinessConfig
+
+    lifecycle = CallLifecycle(
+        config=BusinessConfig.from_yaml_string(v2_yaml), call_id="r", caller_phone=None,
+    )
+    delivered = []
+
+    async def slow_finalize():
+        await _asyncio.sleep(0.02)
+        delivered.append(True)
+
+    lifecycle._finalize = slow_finalize
+    callbacks = []
+    agent_module._finalize_before_exit(
+        SimpleNamespace(add_shutdown_callback=callbacks.append), lifecycle,
+    )
+    # The close handler schedules delivery, then the SDK shuts the job down.
+    close_task = _asyncio.create_task(lifecycle.on_call_ended())
+    await callbacks[0]("room closed")
+    assert delivered == [True]
+    await close_task
+
+
+def test_worker_allows_enough_time_for_call_end_delivery():
+    from receptionist.config import EmailSummaryConfig
+
+    assert (
+        EmailSummaryConfig().timeout_seconds
+        < agent_module._FINALIZE_ON_SHUTDOWN_TIMEOUT_SECONDS
+        < agent_module._SHUTDOWN_PROCESS_TIMEOUT_SECONDS
+    )
+    assert (
+        agent_module.server._shutdown_process_timeout
+        == agent_module._SHUTDOWN_PROCESS_TIMEOUT_SECONDS
+    )

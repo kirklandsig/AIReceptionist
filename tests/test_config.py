@@ -1252,7 +1252,7 @@ def test_email_summary_defaults():
     from receptionist.config import EmailSummaryConfig
     s = EmailSummaryConfig()
     assert s.enabled is True
-    assert s.model == "gpt-5-mini"
+    assert s.model == "gpt-6-luna"
     assert s.reasoning_effort == "medium"
     assert s.api_key_env == "OPENAI_API_KEY"
     assert s.timeout_seconds == 20.0
@@ -1266,7 +1266,7 @@ def test_email_config_gets_default_summary_block():
         "sender": {"type": "resend", "resend": {"api_key": "re_x"}},
     })
     assert cfg.summary.enabled is True
-    assert cfg.summary.model == "gpt-5-mini"
+    assert cfg.summary.model == "gpt-6-luna"
 
 
 def test_email_summary_rejects_bad_values():

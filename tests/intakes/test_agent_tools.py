@@ -1,6 +1,7 @@
 # tests/intakes/test_agent_tools.py
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,7 +80,10 @@ def _config_with_dtmf_intake(v2_yaml):
 def _keypad_receptionist(config, lifecycle, dtmf_state):
     """Bare receptionist exposing await_keypad_entry, with a _dtmf_state slot."""
     from receptionist.agent import Receptionist
-    obj = SimpleNamespace(config=config, lifecycle=lifecycle, _dtmf_state=dtmf_state)
+    obj = SimpleNamespace(
+        config=config, lifecycle=lifecycle, _dtmf_state=dtmf_state,
+        _intake_case_type=None,
+    )
     raw = Receptionist.await_keypad_entry
     fn = raw.fnc if hasattr(raw, "fnc") else raw
     obj._await_keypad_entry = fn.__get__(obj)
@@ -99,6 +103,7 @@ def _bare_receptionist(config, lifecycle):
         lifecycle=lifecycle,
         _IntakeAnswer=IntakeAnswer,
         _intake_answers={},
+        _intake_save_lock=asyncio.Lock(),
         _intake_case_type=None,
         _intake_language="en",
         _intake_started_at=None,
@@ -361,6 +366,38 @@ async def test_finalize_intake_rejects_missing_required_questions(
     assert lifecycle._pending_intake_submission.status == "partial"
 
 
+@pytest.mark.asyncio
+async def test_finalize_intake_accepts_declined_required_question(
+    tmp_path, v2_yaml, fake_ctx,
+):
+    config = _config_with_intakes(v2_yaml, intake_file_path=str(tmp_path))
+    lifecycle = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    r = _bare_receptionist(config, lifecycle)
+
+    async def _record(question_key, text):
+        await r._record_intake_answer(
+            fake_ctx, case_type="example_intake", question_key=question_key,
+            spoken_text=text, english_summary=text,
+        )
+
+    async def _finalize():
+        return await r._finalize_intake(
+            fake_ctx, caller_name="Jane Doe", callback_number="+15551112222",
+            english_overview="New client intake.",
+        )
+
+    await _record("caller_full_name", "Jane Doe")
+    refusal = await _finalize()
+    assert "'declined'" in refusal
+    assert "take_message" in refusal
+
+    await _record("employer", "declined")
+    assert "Intake submitted" in await _finalize()
+    assert "intake_submitted" in lifecycle.metadata.outcomes
+    submission = lifecycle._pending_intake_submission
+    assert submission.status == "final"
+    assert {a.question_key: a.spoken_text for a in submission.answers}["employer"] == "declined"
+
 
 @pytest.mark.asyncio
 async def test_record_intake_answer_truncates_overlong_text(
@@ -510,3 +547,115 @@ async def test_await_keypad_entry_rearm_cancels_prior_call(v2_yaml, mocker):
     state.capture = None
     second_result = await asyncio.wait_for(second, timeout=2.0)
     assert "5550001234" in second_result
+
+
+async def _record(r, ctx, question_key, text):
+    return await r._record_intake_answer(
+        ctx, case_type="example_intake", question_key=question_key,
+        spoken_text=text, english_summary=text,
+    )
+
+
+async def _finalize(r, ctx):
+    return await r._finalize_intake(
+        ctx, caller_name="Jane Doe", callback_number="+15551112222",
+        english_overview="New client intake.",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blank", ["", "   "])
+async def test_blank_answer_is_not_recorded(tmp_path, v2_yaml, fake_ctx, blank):
+    config = _config_with_intakes(v2_yaml, intake_file_path=str(tmp_path))
+    lifecycle = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    r = _bare_receptionist(config, lifecycle)
+    assert "No answer was recorded" in await _record(r, fake_ctx, "employer", blank)
+    assert r._intake_answers == {}
+
+
+@pytest.mark.asyncio
+async def test_slow_earlier_save_does_not_overwrite_newer_answers(
+    tmp_path, v2_yaml, fake_ctx, monkeypatch,
+):
+    config = _config_with_intakes(v2_yaml, intake_file_path=str(tmp_path))
+    lifecycle = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    r = _bare_receptionist(config, lifecycle)
+    saved = []
+
+    async def slow_first_save(submission, _path):
+        await asyncio.sleep(0.05 if len(submission.answers) == 1 else 0)
+        saved.append([a.question_key for a in submission.answers])
+
+    monkeypatch.setattr("receptionist.intakes.storage.persist_partial", slow_first_save)
+    await asyncio.gather(
+        _record(r, fake_ctx, "caller_full_name", "Jane Doe"),
+        _record(r, fake_ctx, "employer", "Acme"),
+    )
+    assert saved[-1] == ["caller_full_name", "employer"]
+    pending = lifecycle._pending_intake_submission
+    assert [a.question_key for a in pending.answers] == ["caller_full_name", "employer"]
+
+
+@pytest.mark.asyncio
+async def test_answer_already_in_final_submission_does_not_downgrade_it(
+    tmp_path, v2_yaml, fake_ctx,
+):
+    config = _config_with_intakes(v2_yaml, intake_file_path=str(tmp_path))
+    lifecycle = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    r = _bare_receptionist(config, lifecycle)
+    await _record(r, fake_ctx, "caller_full_name", "Jane Doe")
+    await _record(r, fake_ctx, "employer", "Acme")
+    await _finalize(r, fake_ctx)
+    await _record(r, fake_ctx, "employer", "Acme")
+    assert lifecycle._pending_intake_submission.status == "final"
+
+    correction = await _record(r, fake_ctx, "employer", "Globex")
+    assert "call finalize_intake again" in correction
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["", "631766"])
+async def test_incomplete_keypad_entry_is_not_offered_as_an_answer(v2_yaml, typed):
+    from receptionist.agent import _DtmfHandlerState
+
+    config = _config_with_dtmf_intake(v2_yaml)
+    lifecycle = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    state = _DtmfHandlerState(
+        config=config, lifecycle=lifecycle, session=None, sip_caller_identity="",
+        execute_transfer=None, speak_goodbye=None,
+    )
+    r = _keypad_receptionist(config, lifecycle, state)
+    task = asyncio.create_task(r._await_keypad_entry(SimpleNamespace(), question_key="cb"))
+    await asyncio.sleep(0)
+    state.capture.future.set_result(typed)
+    result = await task
+    assert "incomplete" in result
+    assert "expected 10 digits" in result
+    assert "exact value" not in result
+
+
+@pytest.mark.asyncio
+async def test_keypad_question_resolves_within_active_case_type(v2_yaml):
+    from receptionist.agent import _DtmfHandlerState
+    from receptionist.config import IntakeCaseType, IntakeQuestion
+
+    config = _config_with_dtmf_intake(v2_yaml)
+    voice_first = IntakeCaseType(
+        key="other", display_name="Other",
+        questions=[IntakeQuestion(key="cb", prompt_en="Number?")],
+    )
+    intakes = config.intakes.model_copy(
+        update={"case_types": [voice_first, *config.intakes.case_types]},
+    )
+    config = config.model_copy(update={"intakes": intakes})
+    lifecycle = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    state = _DtmfHandlerState(
+        config=config, lifecycle=lifecycle, session=None, sip_caller_identity="",
+        execute_transfer=None, speak_goodbye=None,
+    )
+    r = _keypad_receptionist(config, lifecycle, state)
+    r._intake_case_type = "wc"
+    task = asyncio.create_task(r._await_keypad_entry(SimpleNamespace(), question_key="cb"))
+    await asyncio.sleep(0)
+    state.capture.future.set_result("6317667104")
+    assert "6317667104" in await task

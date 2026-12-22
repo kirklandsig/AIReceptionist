@@ -45,7 +45,9 @@ A typical call looks like this:
    moving on. Phone numbers, Social Security numbers, and email addresses get
    digit-by-digit or character-by-character readback; names, dates, and other
    critical fields are repeated naturally.
-6. When all required questions are answered, Riley calls `finalize_intake`
+   If the caller declines, does not know, or a question does not apply, Riley
+   records `declined`, `unknown`, or `not applicable` and moves on.
+6. When all required questions are recorded, Riley calls `finalize_intake`
    with the confirmed legal name, callback number, and a 1–3 sentence
    English overview. The final JSON file is written and the intake email is
    queued for call-end.
@@ -374,6 +376,10 @@ Returns a short confirmation string the LLM uses as its tool reply
 Called exactly once at the end of the intake, after every required question
 has been answered. Writes the final JSON, removes the partial, queues the
 email for call-end, and records the `intake_submitted` lifecycle outcome.
+
+If a required question has no recorded answer, nothing is submitted: the tool
+returns the missing question keys so Riley can ask them. Mark a question
+`required: false` if staff do not need an entry for it at all.
 
 Returns a short confirmation the LLM uses to wrap up the call.
 

@@ -614,6 +614,8 @@ Short confirmation string ("Answer recorded for `<key>`. Proceed to the next que
   error listing the valid question keys.
 - If the caller switched case type mid-call (rare but possible), prior
   in-memory answers are cleared so cross-case-type answer sets don't mix.
+- If `spoken_text` is blank, nothing is recorded and the model is told to ask
+  again or record `declined`, `unknown`, or `not applicable`.
 - `spoken_text` and `english_summary` are truncated at 4000 and 2000
   characters respectively via the existing `_cap` mechanism.
 
@@ -664,6 +666,11 @@ Short confirmation string the LLM uses to wrap up the call.
 
 - If `intakes` is disabled or no answers have been recorded yet, returns
   an error string and does NOT write a final file.
+- If any `required: true` question for the case type has no recorded answer,
+  returns the missing question keys and does NOT write a final file. The
+  submission stays partial. A question the caller declined, could not answer, or
+  that does not apply counts as answered once it is recorded as `declined`,
+  `unknown`, or `not applicable`.
 - If the final-file write fails, returns a fallback prompt suggesting
   `take_message` instead; the partial file remains on disk for the
   receiving team.
@@ -706,12 +713,14 @@ async def await_keypad_entry(self, ctx: RunContext, question_key: str) -> str
 
 ### Return Value
 
-Two shapes are possible:
+Three shapes are possible:
 
 - **Success** — the exact digits the caller entered (e.g. `"7135550138"`).
   The tool result also instructs the model to read the digits back to the
   caller one by one and wait for explicit confirmation before calling
   `record_intake_answer`.
+- **Incomplete** — no digits, or a count that differs from `dtmf_length`. The
+  model is told to ask for the number again.
 - **Timeout / unavailable** — a voice-fallback instruction string telling the
   model to ask the caller to say the number aloud, using digit-by-digit
   readback as it would for any other `critical` field.

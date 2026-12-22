@@ -264,10 +264,10 @@ Voice configuration for the OpenAI Realtime API.
 |-------|-------------|
 | `gpt-realtime-2.1` | Current full model and project default; same audio pricing as `gpt-realtime-2` |
 | `gpt-realtime-2.1-mini` | Lower-cost model; opt in only after validating your caller workload |
-| `gpt-realtime-2` | Previous full model; still available and proven in production with `reasoning_effort: low` |
-| `gpt-realtime` | Alias that tracks a stable non-reasoning snapshot (`gpt-realtime-2025-08-28`); `reasoning_effort` has no effect |
-| `gpt-realtime-mini` | **Deprecated by OpenAI** — use `gpt-realtime-2.1-mini` |
-| `gpt-live-1` | **Not supported.** Uses OpenAI's separate Live API (per-minute billing) and needs a different LiveKit model class; not a drop-in for `voice.model` |
+| `gpt-realtime-2` | **Deprecated by OpenAI**, shuts down 2027-06-01 — use `gpt-realtime-2.1` |
+| `gpt-realtime` | **Deprecated by OpenAI**, shuts down 2027-01-20 — use `gpt-realtime-2.1` |
+| `gpt-realtime-mini` | **Deprecated by OpenAI**, shuts down 2027-01-20 — use `gpt-realtime-2.1-mini` |
+| `gpt-live-1`, `-1.1`, `-1.2` | **Not supported.** Uses OpenAI's separate Live API (per-minute billing) and needs a different LiveKit model class; not a drop-in for `voice.model` |
 
 Check the official OpenAI model pages for current
 [`gpt-realtime-2.1`](https://developers.openai.com/api/docs/models/gpt-realtime-2.1)
@@ -856,7 +856,7 @@ Controls the AI-generated call summary that appears in the call-end email. The b
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | Master switch. When `false`, the Summary section is omitted from call-end emails. |
-| `model` | string | `"gpt-5-mini"` | OpenAI chat-completion model used to generate the summary. Tenant-overridable (e.g. `gpt-5.5` for higher quality). Must be non-empty. |
+| `model` | string | `"gpt-6-luna"` | OpenAI chat-completion model used to generate the summary. Tenant-overridable (e.g. `gpt-5.5` for higher quality). Must be non-empty. OpenAI retires models; a retired one returns HTTP 404 and the email is sent without a summary. |
 | `reasoning_effort` | string or null | `"medium"` | Passed as the `reasoning_effort` parameter to the chat-completion call. Set to `null` for models that reject the parameter (e.g. the gpt-4o family). |
 | `api_key_env` | string | `"OPENAI_API_KEY"` | Name of the environment variable holding the OpenAI API key used for summary generation. |
 | `timeout_seconds` | float | `20.0` | Wall-clock cap on the summary API call — the await is cancelled and the email sends without a Summary section if this deadline is exceeded. Must be greater than 0. |

@@ -1,6 +1,7 @@
 # receptionist/lifecycle.py
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -68,6 +69,7 @@ class CallLifecycle:
         # handler then invokes it again on natural disconnect. The second
         # call must be a no-op or operators receive duplicate emails.
         self._finalized: bool = False
+        self._finalize_task: asyncio.Task[None] | None = None
 
     def _build_email_channels(self) -> list:
         """Pre-construct EmailChannel instances when email triggers will need them.
@@ -105,6 +107,12 @@ class CallLifecycle:
 
     def record_intake_submitted(self) -> None:
         self._add_outcome("intake_submitted")
+
+    @property
+    def submitted_intake(self) -> IntakeSubmission | None:
+        """The queued intake if it was finalized, else None."""
+        pending = self._pending_intake_submission
+        return pending if pending is not None and pending.status == "final" else None
 
     def enqueue_intake_submission(
         self,
@@ -311,7 +319,7 @@ class CallLifecycle:
                 "component": "lifecycle.on_call_ended",
             },
         )
-        if self._finalized:
+        if self._finalize_task is not None:
             logger.info(
                 "on_call_ended: already finalized, skipping",
                 extra={
@@ -320,8 +328,15 @@ class CallLifecycle:
                     "component": "lifecycle.finalized",
                 },
             )
-            return
-        self._finalized = True
+        else:
+            self._finalized = True
+            self._finalize_task = asyncio.create_task(self._finalize())
+        # Every caller waits for the one shared run, so the job's shutdown
+        # callback holds the process open until the email is out. shield():
+        # cancelling one waiter must not abort delivery.
+        await asyncio.shield(self._finalize_task)
+
+    async def _finalize(self) -> None:
         self.metadata.mark_finalized()
 
         artifact: RecordingArtifact | None = None

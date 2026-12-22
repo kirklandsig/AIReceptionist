@@ -108,8 +108,9 @@ async def test_booking_flow_records_outcome_and_fires_on_booking_email(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_multi_outcome_transferred_and_booked(tmp_path, v2_yaml):
+async def test_multi_outcome_transferred_and_booked(tmp_path, v2_yaml, mocker):
     """A call that both transfers AND books an appointment records both outcomes."""
+    mocker.patch("receptionist.email.smtp.SMTPSender.send", AsyncMock())
     config = _full_config(tmp_path, v2_yaml)
     lifecycle = CallLifecycle(config=config, call_id="r", caller_phone=None)
 

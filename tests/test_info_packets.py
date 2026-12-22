@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -154,6 +155,7 @@ def _bare_intake_packet_receptionist(config, lifecycle):
         lifecycle=lifecycle,
         _IntakeAnswer=IntakeAnswer,
         _intake_answers={},
+        _intake_save_lock=asyncio.Lock(),
         _intake_case_type=None,
         _intake_language="en",
         _intake_started_at=None,

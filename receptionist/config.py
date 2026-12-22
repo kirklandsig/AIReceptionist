@@ -540,7 +540,7 @@ class EmailSummaryConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
-    model: str = "gpt-5-mini"
+    model: str = "gpt-6-luna"
     reasoning_effort: str | None = "medium"
     api_key_env: str = "OPENAI_API_KEY"
     timeout_seconds: float = 20.0

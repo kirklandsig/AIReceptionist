@@ -52,7 +52,7 @@ async def test_summary_success(monkeypatch):
     assert result == "A caller completed a full intake."
     sent = route.calls[0].request
     body = json.loads(sent.content)
-    assert body["model"] == "gpt-5-mini"
+    assert body["model"] == "gpt-6-luna"
     assert body["reasoning_effort"] == "medium"
     assert "I got hurt at work." in body["messages"][1]["content"]
     assert "+16315551234" in body["messages"][1]["content"]

@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from dateutil import parser as dateparser
 from dotenv import load_dotenv
+from google.protobuf.duration_pb2 import Duration
 
 from livekit import agents, api, rtc
 from livekit.agents import (
@@ -45,6 +46,14 @@ DEFAULT_CONFIG_DIR = Path("config/businesses")
 DEFAULT_AGENT_NAME = "receptionist"
 _BENIGN_ENGINE_CLOSED_MESSAGE = "engine: connection error: engine is closed"
 _LIVEKIT_OPERATION_TIMEOUT_SECONDS = 10.0
+# A SIP transfer rings a phone, so it needs longer than a room-admin call.
+_TRANSFER_RINGING_TIMEOUT_SECONDS = 30
+_TRANSFER_TIMEOUT_SECONDS = 40.0
+# Call-end work (summary, transcript, email with retries) must finish before
+# the job process exits. The SDK default grace period is 10s, less than the
+# summary timeout alone.
+_SHUTDOWN_PROCESS_TIMEOUT_SECONDS = 90.0
+_FINALIZE_ON_SHUTDOWN_TIMEOUT_SECONDS = 75.0
 
 
 def _build_realtime_model_kwargs(voice_config, api_key: str | None) -> dict:
@@ -74,9 +83,9 @@ def _build_realtime_model_kwargs(voice_config, api_key: str | None) -> dict:
 
     if voice_config.reasoning_effort is not None and "reasoning" in supported:
         try:
-            from livekit.plugins.openai.realtime.realtime_model import (
-                RealtimeReasoning,
-            )
+            # The plugin stopped re-exporting this type in 1.8.8; the OpenAI
+            # SDK is where it is defined.
+            from openai.types.realtime import RealtimeReasoning
 
             kwargs["reasoning"] = RealtimeReasoning(
                 effort=voice_config.reasoning_effort
@@ -316,6 +325,30 @@ def _create_background_task(coro) -> asyncio.Task:
     return task
 
 
+def _finalize_before_exit(ctx: agents.JobContext, lifecycle: CallLifecycle) -> None:
+    """Make job shutdown wait for call-end delivery.
+
+    The session `close` handler can only schedule that work; the SDK does not
+    wait for it and exits the process, dropping the staff email.
+    """
+    async def _finalize_on_shutdown(_reason: str) -> None:
+        try:
+            await asyncio.wait_for(
+                lifecycle.on_call_ended(),
+                timeout=_FINALIZE_ON_SHUTDOWN_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.exception(
+                "call-end processing did not complete before shutdown",
+                extra={
+                    "call_id": lifecycle.metadata.call_id,
+                    "component": "agent.shutdown",
+                },
+            )
+
+    ctx.add_shutdown_callback(_finalize_on_shutdown)
+
+
 def _tool_display_names(tools) -> list[str]:
     names: list[str] = []
     for tool in tools:
@@ -441,6 +474,15 @@ def _prewarm(proc) -> None:
     event loop, fully best-effort — any failure is swallowed so the
     subprocess can still accept jobs.
     """
+    config_name = os.environ.get("RECEPTIONIST_CONFIG")
+    if config_name:
+        try:
+            _load_config_cached(_config_path_for(config_name))
+        except Exception as e:  # noqa: BLE001 — the call path reports this properly
+            logger.warning(
+                "Config preload failed (non-fatal): %s", type(e).__name__,
+                extra={"component": "agent.warmup"},
+            )
     try:
         asyncio.run(_warm_signaling())
     except Exception as e:  # noqa: BLE001 — prewarm must never raise
@@ -646,6 +688,29 @@ def _resolve_relative_date(preferred_date: str, now: datetime) -> str:
     return preferred_date
 
 
+# Parsed configs keyed by path, reused only while the file is unchanged.
+# `_prewarm` fills this in the idle subprocess so the first (and only) call it
+# serves does not spend ~0.4s parsing YAML before the agent can speak.
+_config_cache: dict[Path, tuple[tuple[int, int], BusinessConfig]] = {}
+
+
+def _load_config_cached(path: Path) -> BusinessConfig:
+    stat = path.stat()
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _config_cache.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    config = load_config(path)
+    _config_cache[path] = (stamp, config)
+    return config
+
+
+def _config_path_for(config_name: str) -> Path:
+    if not re.match(r"^[a-zA-Z0-9_-]+$", config_name):
+        raise ValueError(f"Invalid config name: {config_name!r}")
+    return DEFAULT_CONFIG_DIR / f"{config_name}.yaml"
+
+
 def load_business_config(ctx: agents.JobContext) -> BusinessConfig:
     """Load business config based on job metadata or default to first config found."""
     metadata = {}
@@ -658,9 +723,7 @@ def load_business_config(ctx: agents.JobContext) -> BusinessConfig:
     config_name = metadata.get("config", None) or os.environ.get("RECEPTIONIST_CONFIG")
 
     if config_name:
-        if not re.match(r"^[a-zA-Z0-9_-]+$", config_name):
-            raise ValueError(f"Invalid config name: {config_name!r}")
-        config_path = DEFAULT_CONFIG_DIR / f"{config_name}.yaml"
+        config_path = _config_path_for(config_name)
     else:
         yaml_files = sorted(DEFAULT_CONFIG_DIR.glob("*.yaml"))
         if not yaml_files:
@@ -668,7 +731,7 @@ def load_business_config(ctx: agents.JobContext) -> BusinessConfig:
         config_path = yaml_files[0]
         logger.info(f"No config specified, using: {config_path.name}")
 
-    return load_config(config_path)
+    return _load_config_cached(config_path)
 
 
 def _get_caller_identity(ctx: agents.JobContext) -> str:
@@ -1296,6 +1359,9 @@ class Receptionist(Agent):
         from receptionist.intakes.models import IntakeAnswer
         self._IntakeAnswer = IntakeAnswer  # cached import for tool hot path
         self._intake_answers: dict[str, IntakeAnswer] = {}
+        # Tool calls can run concurrently. Serializing snapshot + write keeps a
+        # slow earlier save from overwriting a newer one.
+        self._intake_save_lock = asyncio.Lock()
         self._intake_case_type: str | None = None
         self._intake_language: str = "en"
         self._intake_started_at: str | None = None
@@ -1465,9 +1531,12 @@ class Receptionist(Agent):
                         transfer_to=self.config.sip.transfer_uri_template.format(
                             number=target.number,
                         ),
+                        ringing_timeout=Duration(
+                            seconds=_TRANSFER_RINGING_TIMEOUT_SECONDS,
+                        ),
                     )
                 ),
-                timeout=_LIVEKIT_OPERATION_TIMEOUT_SECONDS,
+                timeout=_TRANSFER_TIMEOUT_SECONDS,
             )
             self.lifecycle.record_transfer(target.name)
             return TransferResult(
@@ -1587,7 +1656,15 @@ class Receptionist(Agent):
             )
 
         call_id = self.lifecycle.metadata.call_id
-        spoken_text = _cap("intake_spoken_text", spoken_text, call_id=call_id) or ""
+        spoken_text = (
+            _cap("intake_spoken_text", spoken_text, call_id=call_id) or ""
+        ).strip()
+        if not spoken_text:
+            return (
+                f"No answer was recorded for {question_key}: spoken_text was "
+                f"empty. Ask the question again, or record 'declined', "
+                f"'unknown', or 'not applicable' if that is the caller's answer."
+            )
         english_summary = _cap("intake_english_summary", english_summary, call_id=call_id) or ""
 
         # If the case type changed mid-call (unusual but possible — caller
@@ -1615,35 +1692,50 @@ class Receptionist(Agent):
             english_summary=english_summary or spoken_text,
         )
 
-        submission = IntakeSubmission(
-            case_type=case_type,
-            business_name=self.config.business.name,
-            call_id=call_id,
-            caller_name="",  # not yet known; finalize_intake captures it
-            callback_number="",
-            answers=list(self._intake_answers.values()),
-            language=self._intake_language,
-            english_overview="",
-            status="partial",
-            started_at=self._intake_started_at,
-        )
-
-        # Persist a partial after every answer so a mid-call disconnect
-        # still leaves the receiving team with what was captured.
-        try:
-            await persist_partial(submission, self.config.intakes.submission.file_path)
-        except Exception as e:
-            logger.exception(
-                "Intake partial persist failed for question %s: %s",
-                question_key, e,
-                extra={"call_id": call_id, "component": "agent.intake"},
+        async with self._intake_save_lock:
+            answers = list(self._intake_answers.values())
+            submitted = self.lifecycle.submitted_intake
+            if submitted is not None and (
+                {a.question_key: a.spoken_text for a in submitted.answers}
+                == {a.question_key: a.spoken_text for a in answers}
+            ):
+                # The submitted intake already has this answer; writing a
+                # partial now would replace the final submission.
+                return f"Answer recorded for {question_key}."
+            submission = IntakeSubmission(
+                case_type=case_type,
+                business_name=self.config.business.name,
+                call_id=call_id,
+                caller_name="",  # not yet known; finalize_intake captures it
+                callback_number="",
+                answers=answers,
+                language=self._intake_language,
+                english_overview="",
+                status="partial",
+                started_at=self._intake_started_at,
             )
-            # Do NOT fail the tool — the in-memory answer is still tracked
-            # and finalize_intake will retry the write.
 
-        self.lifecycle.enqueue_intake_submission(
-            submission, case_type_display=case_type_cfg.display_name,
-        )
+            # Persist a partial after every answer so a mid-call disconnect
+            # still leaves the receiving team with what was captured.
+            try:
+                await persist_partial(submission, self.config.intakes.submission.file_path)
+            except Exception as e:
+                logger.exception(
+                    "Intake partial persist failed for question %s: %s",
+                    question_key, e,
+                    extra={"call_id": call_id, "component": "agent.intake"},
+                )
+                # Do NOT fail the tool — the in-memory answer is still tracked
+                # and finalize_intake will retry the write.
+
+            self.lifecycle.enqueue_intake_submission(
+                submission, case_type_display=case_type_cfg.display_name,
+            )
+        if submitted is not None:
+            return (
+                f"Answer updated for {question_key}. This intake was already "
+                f"submitted, so call finalize_intake again to submit the correction."
+            )
         return f"Answer recorded for {question_key}. Proceed to the next question."
 
     @function_tool()
@@ -1667,7 +1759,11 @@ class Receptionist(Agent):
                 "information instead."
             )
         question = None
-        for ct in self.config.intakes.case_types:
+        # Keys repeat across case types; prefer the intake in progress.
+        for ct in sorted(
+            self.config.intakes.case_types,
+            key=lambda ct: ct.key != self._intake_case_type,
+        ):
             for q in ct.questions:
                 if q.key == question_key:
                     question = q
@@ -1737,6 +1833,17 @@ class Receptionist(Agent):
             )
             return _KEYPAD_VOICE_FALLBACK
 
+        if not digits or (
+            question.dtmf_length is not None and len(digits) != question.dtmf_length
+        ):
+            expected = (
+                f"{question.dtmf_length} digits" if question.dtmf_length else "a number"
+            )
+            return (
+                f"The keypad entry was incomplete: {len(digits)} digit(s) received, "
+                f"expected {expected}. Tell the caller and call await_keypad_entry "
+                "again, or ask them to say it if they prefer."
+            )
         return (
             f"The caller typed: {digits}. Read these digits back one at a time "
             "to confirm, then call record_intake_answer with this exact value."
@@ -1794,49 +1901,59 @@ class Receptionist(Agent):
         case_type_cfg = case_types_by_key.get(self._intake_case_type)
         display = case_type_cfg.display_name if case_type_cfg else self._intake_case_type
 
-        if case_type_cfg is not None:
-            missing_required = [
-                q.key
-                for q in case_type_cfg.questions
-                if q.required and q.key not in self._intake_answers
-            ]
-            if missing_required:
+        async with self._intake_save_lock:
+            if case_type_cfg is not None:
+                missing_required = [
+                    q.key
+                    for q in case_type_cfg.questions
+                    if q.required and q.key not in self._intake_answers
+                ]
+                if missing_required:
+                    logger.info(
+                        "finalize_intake refused: %d required question(s) unanswered",
+                        len(missing_required),
+                        extra={"call_id": call_id, "component": "agent.intake"},
+                    )
+                    return (
+                        f"Cannot finalize intake: required question(s) {', '.join(missing_required)} "
+                        f"have not been answered yet. Ask the caller each one and call "
+                        f"record_intake_answer, then finalize again. If the caller already "
+                        f"declined, does not know, or the question does not apply, do not "
+                        f"ask again: call record_intake_answer with spoken_text 'declined', "
+                        f"'unknown', or 'not applicable'. If the caller does not want to "
+                        f"continue, use take_message instead."
+                    )
+
+            submission = IntakeSubmission(
+                case_type=self._intake_case_type,
+                business_name=self.config.business.name,
+                call_id=call_id,
+                caller_name=caller_name,
+                callback_number=callback_number,
+                answers=list(self._intake_answers.values()),
+                language=self._intake_language,
+                english_overview=english_overview,
+                status="final",
+                started_at=self._intake_started_at or datetime.now(_tz.utc).isoformat(),
+                completed_at=datetime.now(_tz.utc).isoformat(),
+            )
+
+            try:
+                await persist_final(submission, self.config.intakes.submission.file_path)
+            except Exception as e:
+                logger.exception(
+                    "Intake final persist failed: %s", e,
+                    extra={"call_id": call_id, "component": "agent.intake"},
+                )
                 return (
-                    f"Cannot finalize intake: required question(s) {', '.join(missing_required)} "
-                    f"have not been answered yet. Call record_intake_answer for each "
-                    f"required question before finalizing."
+                    "I had trouble saving the intake. Let me take a short "
+                    "message with your name and number instead."
                 )
 
-        submission = IntakeSubmission(
-            case_type=self._intake_case_type,
-            business_name=self.config.business.name,
-            call_id=call_id,
-            caller_name=caller_name,
-            callback_number=callback_number,
-            answers=list(self._intake_answers.values()),
-            language=self._intake_language,
-            english_overview=english_overview,
-            status="final",
-            started_at=self._intake_started_at or datetime.now(_tz.utc).isoformat(),
-            completed_at=datetime.now(_tz.utc).isoformat(),
-        )
-
-        try:
-            await persist_final(submission, self.config.intakes.submission.file_path)
-        except Exception as e:
-            logger.exception(
-                "Intake final persist failed: %s", e,
-                extra={"call_id": call_id, "component": "agent.intake"},
+            self.lifecycle.enqueue_intake_submission(
+                submission, case_type_display=display,
             )
-            return (
-                "I had trouble saving the intake. Let me take a short "
-                "message with your name and number instead."
-            )
-
-        self.lifecycle.enqueue_intake_submission(
-            submission, case_type_display=display,
-        )
-        self.lifecycle.record_intake_submitted()
+            self.lifecycle.record_intake_submitted()
         packet_instruction = ""
         packets_cfg = self.config.info_packets
         if packets_cfg is not None and packets_cfg.enabled:
@@ -2165,7 +2282,7 @@ class Receptionist(Agent):
         try:
             combined = f"{preferred_date} {preferred_time}"
             parsed = dateparser.parse(combined, default=now.replace(
-                second=0, microsecond=0,
+                minute=0, second=0, microsecond=0,
             ))
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=tz)
@@ -2398,7 +2515,7 @@ class Receptionist(Agent):
         )
 
 
-server = AgentServer()
+server = AgentServer(shutdown_process_timeout=_SHUTDOWN_PROCESS_TIMEOUT_SECONDS)
 # Per-subprocess signaling warmup (cold-start mitigation). LiveKit recommends
 # assigning lifecycle hooks directly on the AgentServer instance rather than
 # passing them to the constructor. See _warm_signaling for the rationale.
@@ -2418,6 +2535,7 @@ async def handle_call(ctx: agents.JobContext):
         call_id=ctx.room.name,
         caller_phone=_get_caller_phone(ctx),
     )
+    _finalize_before_exit(ctx, lifecycle)
     _trace_stage("after_lifecycle_init", lifecycle.metadata.call_id)
 
     logger.info(

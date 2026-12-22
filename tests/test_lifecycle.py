@@ -1,6 +1,7 @@
 # tests/test_lifecycle.py
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -917,3 +918,45 @@ async def test_no_summary_for_empty_call(tmp_path, config, mocker):
     summary_mock.assert_not_called()
     deliver_call_end_mock.assert_called_once()
     assert deliver_call_end_mock.call_args.kwargs["ai_summary"] is None
+
+
+@pytest.mark.asyncio
+async def test_second_on_call_ended_waits_for_delivery_in_progress(config):
+    lc = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    release = asyncio.Event()
+    runs = []
+
+    async def slow_finalize():
+        runs.append("start")
+        await release.wait()
+        runs.append("done")
+
+    lc._finalize = slow_finalize
+    first = asyncio.create_task(lc.on_call_ended())
+    await asyncio.sleep(0)
+    second = asyncio.create_task(lc.on_call_ended())
+    await asyncio.sleep(0.01)
+    assert not second.done()
+    release.set()
+    await asyncio.gather(first, second)
+    assert runs == ["start", "done"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_waiter_does_not_abort_delivery(config):
+    lc = CallLifecycle(config=config, call_id="room-1", caller_phone=None)
+    release = asyncio.Event()
+    delivered = []
+
+    async def slow_finalize():
+        await release.wait()
+        delivered.append(True)
+
+    lc._finalize = slow_finalize
+    waiter = asyncio.create_task(lc.on_call_ended())
+    await asyncio.sleep(0)
+    waiter.cancel()
+    await asyncio.gather(waiter, return_exceptions=True)
+    release.set()
+    await lc.on_call_ended()
+    assert delivered == [True]

@@ -73,7 +73,7 @@ receptionist/
 3. `@server.rtc_session(agent_name=...)` fires `handle_call(ctx)`
 
 ### 2. Session initialization
-1. `load_business_config(ctx)` picks a YAML based on `job.metadata["config"]` (or first YAML as fallback)
+1. `load_business_config(ctx)` picks a YAML based on `job.metadata["config"]`, then `RECEPTIONIST_CONFIG`, then the first YAML. The `RECEPTIONIST_CONFIG` file is parsed ahead of time in `_prewarm` and reused while the file is unchanged
 2. The process has already started an idempotent generation watchdog before LiveKit worker registration when the restart launcher provides a worker generation token. The watchdog exits if `agent.generation` changes or disappears, preventing stale local LiveKit `dev` workers from handling later calls after a restart.
 3. `CallLifecycle(config, call_id, caller_phone)` is constructed; `caller_phone` is pulled from SIP participant metadata when available (`sip.phoneNumber`, `sip.fromUser`, `sip.from`, or `sip_<digits>` identity fallback), and filled later from the `participant_connected` event if the SIP participant had not joined yet
 4. `AgentSession` created with `openai.realtime.RealtimeModel(model=config.voice.model, voice=config.voice.voice_id, api_key=await resolve_voice_bearer_async(config.voice.auth))`; explicit `oauth_codex` tokens refresh before session construction when needed. **Deprecated (2026-06-03):** the `oauth_codex` auth type no longer works against the GA Realtime API — OpenAI sunset the Realtime Beta endpoint and the GA endpoint rejects ChatGPT/Codex OAuth tokens (the handshake fails with HTTP 500, so the call connects but the caller hears dead air). Use `voice.auth.type: api_key` with a standard `sk-` key in `OPENAI_API_KEY` and a current model such as `gpt-realtime-2.1`. The refresh path is retained only for historical context; see `documentation/troubleshooting.md` ("Realtime handshake fails with 500 / Beta API sunset"). `voice.idle.away_seconds` feeds `AgentSession.user_away_timeout`, and `voice.idle.absolute_silence_seconds` can add a wall-clock final-transcript fallback for SIP trunks that send comfort noise.
@@ -119,7 +119,7 @@ receptionist/
 
 ### 5. Disconnect
 1. `session` emits `close` event
-2. `_handle_close` cancels pending idle timers, then schedules `lifecycle.on_call_ended()` via `asyncio.create_task`. Agent-initiated `end_call` may have already finalized the lifecycle; the close handler is idempotent and becomes a no-op in that case.
+2. `_handle_close` cancels pending idle timers, then schedules `lifecycle.on_call_ended()` via `asyncio.create_task`. `on_call_ended()` runs the work once; every other caller waits for that same run. A job shutdown callback (`_finalize_before_exit`) also awaits it, because the SDK does not wait for tasks started by the close handler and would otherwise exit before the email is sent.
 3. `on_call_ended`:
    - `metadata.mark_finalized()` (sets end_ts, duration, outcome="hung_up" if none)
    - If recording: `stop_recording(handle)` returns artifact URL (local path or s3://)
